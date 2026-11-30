@@ -65,3 +65,75 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+
+
+
+
+
+  deploy:
+    name: Deploy staging
+    needs: order-service-tests
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    concurrency:
+      group: marketplace-staging
+      cancel-in-progress: false
+    steps:
+      - name: Get the tested commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Upload and deploy the commit
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          set -euo pipefail
+          release_id="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          destination="$SERVER_USER@$SERVER_HOST"
+          options=(-i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes)
+          git archive --format=tar.gz --output=release.tar.gz "$GITHUB_SHA"
+          scp "${options[@]}" -P "$SERVER_PORT" release.tar.gz \
+            "$destination:/opt/marketplace-cd/incoming/$release_id.tar.gz"
+          ssh "${options[@]}" -p "$SERVER_PORT" "$destination" \
+            "bash -s -- '$GITHUB_SHA' '$release_id'" <<'REMOTE'
+          set -euo pipefail
+          revision="$1"
+          release_id="$2"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$release_id" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]
+          base=/opt/marketplace-cd
+          release="$base/releases/$release_id"
+          mkdir "$release"
+          tar -xzf "$base/incoming/$release_id.tar.gz" -C "$release"
+          cd "$release"
+          bash scripts/deploy.sh "$revision"
+          REMOTE
+          
+          
+          
+          
+          
+          
+          
+          
